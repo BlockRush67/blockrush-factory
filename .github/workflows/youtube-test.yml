@@ -1,4 +1,4 @@
-name: YouTube Connection Test
+name: YouTube Upload Test
 
 on:
   workflow_dispatch:
@@ -8,7 +8,17 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Test YouTube connection
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python3 -m pip install google-api-python-client google-auth
+
+      - name: Create test video
+        run: |
+          ffmpeg -y -f lavfi -i color=c=black:s=720x1280:r=30 -t 3 -c:v libx264 -pix_fmt yuv420p test.mp4
+
+      - name: Upload to YouTube
         env:
           CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
@@ -16,46 +26,42 @@ jobs:
         run: |
           python3 - <<'PY'
           import os
-          import json
-          import urllib.request
-          import urllib.parse
-          import urllib.error
+          from google.oauth2.credentials import Credentials
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaFileUpload
 
-          data = urllib.parse.urlencode({
-              "client_id": os.environ["CLIENT_ID"],
-              "client_secret": os.environ["CLIENT_SECRET"],
-              "refresh_token": os.environ["REFRESH_TOKEN"],
-              "grant_type": "refresh_token"
-          }).encode()
+          credentials = Credentials(
+              token=None,
+              refresh_token=os.environ["REFRESH_TOKEN"],
+              token_uri="https://oauth2.googleapis.com/token",
+              client_id=os.environ["CLIENT_ID"],
+              client_secret=os.environ["CLIENT_SECRET"],
+              scopes=["https://www.googleapis.com/auth/youtube.upload"]
+          )
 
-          stage = "OAuth"
-          try:
-              with urllib.request.urlopen(
-                  "https://oauth2.googleapis.com/token", data
-              ) as response:
-                  result = json.load(response)
+          youtube = build("youtube", "v3", credentials=credentials)
 
-              token = result["access_token"]
-              print("OAuth SUCCESS")
-              print("Scopes:", result.get("scope", "Unknown"))
-
-              stage = "YouTube API"
-              request = urllib.request.Request(
-                  "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true",
-                  headers={"Authorization": "Bearer " + token}
+          request = youtube.videos().insert(
+              part="snippet,status",
+              body={
+                  "snippet": {
+                      "title": "BlockRush Factory - Upload Test",
+                      "description": "Automatic upload test.",
+                      "categoryId": "20"
+                  },
+                  "status": {
+                      "privacyStatus": "private",
+                      "selfDeclaredMadeForKids": False
+                  }
+              },
+              media_body=MediaFileUpload(
+                  "test.mp4",
+                  mimetype="video/mp4",
+                  resumable=True
               )
+          )
 
-              with urllib.request.urlopen(request) as response:
-                  result = json.load(response)
-
-              for channel in result.get("items", []):
-                  print("Connected:", channel["snippet"]["title"])
-
-              print("API SUCCESS")
-
-          except urllib.error.HTTPError as e:
-              print("Stage:", stage)
-              print("HTTP error:", e.code)
-              print(e.read().decode())
-              raise SystemExit(1)
+          response = request.execute()
+          print("UPLOAD SUCCESS")
+          print("Video ID:", response["id"])
           PY
