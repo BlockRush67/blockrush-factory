@@ -1,0 +1,109 @@
+name: BlockRush Factory
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  factory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Install tools
+        run: |
+          pip install google-genai edge-tts
+
+      - name: Generate Roblox story
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import json
+          import time
+          from google import genai
+          from google.genai import types, errors
+
+          client = genai.Client(
+              api_key=os.environ["GEMINI_API_KEY"]
+          )
+
+          prompt = """
+          Create an original fictional Roblox story
+          for a YouTube Short in English.
+
+          Requirements:
+          - Strong hook in the first sentence.
+          - 85 to 105 words of narration.
+          - Fast-paced storytelling.
+          - Unexpected ending.
+          - No stage directions in narration.
+          - No misleading claims about real events.
+          - Return JSON with title, narration,
+            description and hashtags.
+          - Hashtags must be a list of strings.
+          """
+
+          for attempt in range(5):
+              try:
+                  response = client.models.generate_content(
+                      model="gemini-3.5-flash-lite",
+                      contents=prompt,
+                      config=types.GenerateContentConfig(
+                          response_mime_type="application/json"
+                      )
+                  )
+                  story = json.loads(response.text)
+
+                  for key in ["title", "narration",
+                              "description", "hashtags"]:
+                      if key not in story:
+                          raise ValueError("Missing " + key)
+
+                  if not isinstance(story["narration"], str):
+                      raise ValueError("Invalid narration")
+
+                  if not story["narration"].strip():
+                      raise ValueError("Empty narration")
+
+                  with open("story.json", "w") as f:
+                      json.dump(story, f, indent=2)
+
+                  with open("narration.txt", "w") as f:
+                      f.write(story["narration"])
+
+                  print("SCRIPT SUCCESS")
+                  print(story["title"])
+                  break
+
+              except errors.APIError as e:
+                  if e.code not in (429, 500, 502, 503, 504):
+                      raise
+                  if attempt == 4:
+                      raise
+                  print("Temporary API error. Retrying.")
+                  time.sleep(15 * (attempt + 1))
+          PY
+
+      - name: Generate voice and subtitles
+        run: |
+          edge-tts \
+            --voice en-US-GuyNeural \
+            --rate="+15%" \
+            --file narration.txt \
+            --write-media voice.mp3 \
+            --write-subtitles subtitles.srt
+
+      - name: Save generated files
+        uses: actions/upload-artifact@v5
+        with:
+          name: blockrush-production
+          path: |
+            story.json
+            narration.txt
+            voice.mp3
+            subtitles.srt
+          if-no-files-found: error
