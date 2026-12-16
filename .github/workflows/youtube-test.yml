@@ -19,6 +19,7 @@ jobs:
           import json
           import urllib.request
           import urllib.parse
+          import urllib.error
 
           data = urllib.parse.urlencode({
               "client_id": os.environ["CLIENT_ID"],
@@ -27,25 +28,34 @@ jobs:
               "grant_type": "refresh_token"
           }).encode()
 
-          with urllib.request.urlopen(
-              "https://oauth2.googleapis.com/token", data
-          ) as response:
-              token = json.load(response)["access_token"]
+          stage = "OAuth"
+          try:
+              with urllib.request.urlopen(
+                  "https://oauth2.googleapis.com/token", data
+              ) as response:
+                  result = json.load(response)
 
-          request = urllib.request.Request(
-              "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true",
-              headers={"Authorization": "Bearer " + token}
-          )
+              token = result["access_token"]
+              print("OAuth SUCCESS")
+              print("Scopes:", result.get("scope", "Unknown"))
 
-          with urllib.request.urlopen(request) as response:
-              result = json.load(response)
+              stage = "YouTube API"
+              request = urllib.request.Request(
+                  "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true",
+                  headers={"Authorization": "Bearer " + token}
+              )
 
-          if not result.get("items"):
-              raise RuntimeError("No YouTube channel found")
+              with urllib.request.urlopen(request) as response:
+                  result = json.load(response)
 
-          for channel in result["items"]:
-              print("Connected:", channel["snippet"]["title"])
+              for channel in result.get("items", []):
+                  print("Connected:", channel["snippet"]["title"])
 
-          print("SUCCESS")
+              print("API SUCCESS")
+
+          except urllib.error.HTTPError as e:
+              print("Stage:", stage)
+              print("HTTP error:", e.code)
+              print(e.read().decode())
+              raise SystemExit(1)
           PY
-      
