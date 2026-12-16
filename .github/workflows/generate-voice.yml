@@ -1,0 +1,26 @@
+name: Generate Voice Test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  voice:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Install Edge TTS
+        run: pip install edge-tts
+
+      - name: Generate voice
+        run: |
+          edge-tts \
+            --voice en-US-GuyNeural \
+            --rate="+15%" \
+            --text "I accidentally hacked the most toxic admin in Roblox. And it was the biggest mistake of my life!" \
+            --write-media voice.mp3
+
+      - name: Save audio
+        uses: actions/upload-artifact@v4
+        with:
+          name: roblox-voice
+          path: voice.mp3
