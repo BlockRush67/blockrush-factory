@@ -1,0 +1,45 @@
+name: BlockRush Caption Preview
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install tools
+        run: |
+          python3 -m pip install edge-tts pillow
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+
+      - name: Generate dynamic captions
+        run: |
+          printf '%s\n' 'I found a secret portal in Roblox. One wrong move and I was trapped. But then I escaped and won everything!' > narration.txt
+          python3 captions.py narration.txt
+
+      - name: Render preview
+        run: |
+          ffmpeg -y -f lavfi -i "color=c=0x172554:s=1080x1920:r=30" -i voice.mp3 \
+            -vf "drawgrid=w=120:h=120:t=2:c=white@0.12,ass=captions.ass" \
+            -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p \
+            -c:a aac -b:a 192k -af apad=pad_dur=0.15 \
+            -movflags +faststart -shortest -threads 2 caption-preview.mp4
+
+      - name: Save preview
+        uses: actions/upload-artifact@v5
+        with:
+          name: caption-preview
+          path: |
+            caption-preview.mp4
+            captions.ass
+          if-no-files-found: error
