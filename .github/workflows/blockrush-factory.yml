@@ -12,9 +12,13 @@ jobs:
     timeout-minutes: 15
 
     steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
       - name: Install tools
         run: |
-          pip install google-genai edge-tts
+          python3 -m pip install google-genai edge-tts pillow
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-dejavu-core
 
@@ -24,11 +28,12 @@ jobs:
         run: |
           python3 - <<'PY'
           import os, json, time
+          from pathlib import Path
           from google import genai
           from google.genai import types, errors
 
           client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-          prompt = "Write an original fictional Roblox story for a YouTube Short in English. Use 85 to 105 words, a strong opening hook, fast pacing and a surprising ending. No stage directions. Return JSON with title, narration, description and hashtags as a list."
+          prompt = "Write an original fictional Roblox story for a YouTube Short in English. Use 85 to 105 words of narration, a strong opening hook, fast pacing and a surprising ending. No stage directions or misleading real-event claims. Return JSON with title, narration, description and hashtags as a list."
 
           for attempt in range(5):
               try:
@@ -38,15 +43,13 @@ jobs:
                       config=types.GenerateContentConfig(response_mime_type="application/json")
                   )
                   story = json.loads(response.text)
-                  for key in ["title", "narration", "description", "hashtags"]:
-                      if key not in story:
-                          raise ValueError("Missing " + key)
-                  assert isinstance(story["narration"], str)
-                  assert story["narration"].strip()
-                  with open("story.json", "w") as f:
-                      json.dump(story, f, indent=2)
-                  with open("narration.txt", "w") as f:
-                      f.write(story["narration"])
+                  for key in ["title", "narration", "description"]:
+                      if not isinstance(story.get(key), str) or not story[key].strip():
+                          raise ValueError("Invalid " + key)
+                  if not isinstance(story.get("hashtags"), list):
+                      raise ValueError("Invalid hashtags")
+                  Path("story.json").write_text(json.dumps(story, indent=2), encoding="utf-8")
+                  Path("narration.txt").write_text(story["narration"], encoding="utf-8")
                   print("SCRIPT SUCCESS")
                   break
               except errors.APIError as e:
@@ -55,25 +58,19 @@ jobs:
                   time.sleep(15 * (attempt + 1))
           PY
 
-      - name: Generate voice and subtitles
+      - name: Generate voice and dynamic captions
         run: |
-          edge-tts --voice en-US-GuyNeural --rate="+15%" --file narration.txt --write-media voice.mp3 --write-subtitles subtitles.srt
+          python3 captions.py narration.txt
+          test -s voice.mp3
+          test -s captions.ass
 
       - name: Render video
         run: |
-          ffmpeg -y \
-            -f lavfi \
-            -i color=c=0x172554:s=1080x1920:r=30 \
-            -i voice.mp3 \
-            -vf "subtitles=subtitles.srt:force_style='FontName=DejaVu Sans,FontSize=18,Bold=1,Outline=2,Alignment=5'" \
-            -c:v libx264 \
-            -preset fast \
-            -crf 23 \
-            -pix_fmt yuv420p \
-            -c:a aac \
-            -b:a 192k \
-            -movflags +faststart \
-            -shortest final-video.mp4
+          ffmpeg -y -f lavfi -i "color=c=0x172554:s=1080x1920:r=30" -i voice.mp3 \
+            -vf "drawgrid=w=120:h=120:t=2:c=white@0.12,ass=captions.ass" \
+            -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p \
+            -c:a aac -b:a 192k -af apad=pad_dur=0.15 \
+            -movflags +faststart -shortest -threads 2 final-video.mp4
 
       - name: Save files
         uses: actions/upload-artifact@v5
@@ -83,6 +80,6 @@ jobs:
             story.json
             narration.txt
             voice.mp3
-            subtitles.srt
+            captions.ass
             final-video.mp4
           if-no-files-found: error
