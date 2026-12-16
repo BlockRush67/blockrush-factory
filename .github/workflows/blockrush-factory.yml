@@ -2,15 +2,42 @@ name: BlockRush Factory
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Output mode
+        type: choice
+        options:
+          - preview
+          - private
+          - public
+        default: preview
+      audience:
+        description: Is the video made for kids?
+        type: choice
+        options:
+          - review
+          - 'yes'
+          - 'no'
+        default: review
+  schedule:
+    - cron: '17 10,18 * * *'
 
 permissions:
   contents: read
 
+concurrency:
+  group: blockrush-production
+  cancel-in-progress: false
+
 jobs:
   factory:
+    if: github.event_name == 'workflow_dispatch' || vars.BLOCKRUSH_ENABLED == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-
+    timeout-minutes: 30
+    env:
+      UPLOAD_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || vars.BLOCKRUSH_VISIBILITY || 'preview' }}
+      AUDIENCE: ${{ github.event_name == 'workflow_dispatch' && inputs.audience || vars.BLOCKRUSH_MADE_FOR_KIDS || 'review' }}
+      REQUIRE_GAMEPLAY: ${{ github.event_name == 'schedule' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -18,68 +45,31 @@ jobs:
 
       - name: Install tools
         run: |
-          python3 -m pip install google-genai edge-tts pillow
+          python3 -m pip install google-genai edge-tts pillow numpy google-api-python-client google-auth
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-dejavu-core
 
-      - name: Generate story
+      - name: Create complete video
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: |
-          python3 - <<'PY'
-          import os, json, time
-          from pathlib import Path
-          from google import genai
-          from google.genai import types, errors
+          GH_TOKEN: ${{ github.token }}
+        run: python3 production.py
 
-          client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-          prompt = "Write an original fictional Roblox story for a YouTube Short in English. Use 85 to 105 words of narration, a strong opening hook, fast pacing and a surprising ending. No stage directions or misleading real-event claims. Return JSON with title, narration, description and hashtags as a list."
-
-          for attempt in range(5):
-              try:
-                  response = client.models.generate_content(
-                      model="gemini-3.5-flash-lite",
-                      contents=prompt,
-                      config=types.GenerateContentConfig(response_mime_type="application/json")
-                  )
-                  story = json.loads(response.text)
-                  for key in ["title", "narration", "description"]:
-                      if not isinstance(story.get(key), str) or not story[key].strip():
-                          raise ValueError("Invalid " + key)
-                  if not isinstance(story.get("hashtags"), list):
-                      raise ValueError("Invalid hashtags")
-                  Path("story.json").write_text(json.dumps(story, indent=2), encoding="utf-8")
-                  Path("narration.txt").write_text(story["narration"], encoding="utf-8")
-                  print("SCRIPT SUCCESS")
-                  break
-              except errors.APIError as e:
-                  if e.code not in (429, 500, 502, 503, 504) or attempt == 4:
-                      raise
-                  time.sleep(15 * (attempt + 1))
-          PY
-
-      - name: Generate voice and dynamic captions
-        run: |
-          python3 captions.py narration.txt
-          test -s voice.mp3
-          test -s captions.ass
-
-      - name: Render video
-        run: |
-          ffmpeg -y -f lavfi -i "color=c=0x172554:s=1080x1920:r=30" -i voice.mp3 \
-            -vf "drawgrid=w=120:h=120:t=2:c=white@0.12,ass=captions.ass" \
-            -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p \
-            -c:a aac -b:a 192k -af apad=pad_dur=0.15 \
-            -movflags +faststart -shortest -threads 2 final-video.mp4
-
-      - name: Save files
+      - name: Save finished video
         uses: actions/upload-artifact@v5
         with:
           name: blockrush-production
           path: |
-            story.json
-            narration.txt
-            voice.mp3
-            captions.ass
             final-video.mp4
+            story.json
+            captions.ass
           if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload to YouTube
+        if: env.UPLOAD_MODE != 'preview'
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: python3 production.py upload
