@@ -1,0 +1,51 @@
+name: YouTube Connection Test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Test YouTube connection
+        env:
+          CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import json
+          import urllib.request
+          import urllib.parse
+
+          data = urllib.parse.urlencode({
+              "client_id": os.environ["CLIENT_ID"],
+              "client_secret": os.environ["CLIENT_SECRET"],
+              "refresh_token": os.environ["REFRESH_TOKEN"],
+              "grant_type": "refresh_token"
+          }).encode()
+
+          with urllib.request.urlopen(
+              "https://oauth2.googleapis.com/token", data
+          ) as response:
+              token = json.load(response)["access_token"]
+
+          request = urllib.request.Request(
+              "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true",
+              headers={"Authorization": "Bearer " + token}
+          )
+
+          with urllib.request.urlopen(request) as response:
+              result = json.load(response)
+
+          if not result.get("items"):
+              raise RuntimeError("No YouTube channel found")
+
+          for channel in result["items"]:
+              print("Connected:", channel["snippet"]["title"])
+
+          print("SUCCESS")
+          PY
+      
