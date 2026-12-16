@@ -1,4 +1,4 @@
-name: Generate Voice Test
+name: Generate Voice and Subtitles
 
 on:
   workflow_dispatch:
@@ -11,16 +11,20 @@ jobs:
       - name: Install Edge TTS
         run: pip install edge-tts
 
-      - name: Generate voice
+      - name: Generate voice and subtitles
         run: |
           edge-tts \
             --voice en-US-GuyNeural \
             --rate="+15%" \
             --text "I accidentally hacked the most toxic admin in Roblox. And it was the biggest mistake of my life!" \
-            --write-media voice.mp3
+            --write-media voice.mp3 \
+            --write-subtitles subtitles.srt
 
-      - name: Save audio
-        uses: actions/upload-artifact@v4
+      - name: Save files
+        uses: actions/upload-artifact@v5
         with:
-          name: roblox-voice
-          path: voice.mp3
+          name: roblox-voice-and-subtitles
+          path: |
+            voice.mp3
+            subtitles.srt
+          if-no-files-found: error
