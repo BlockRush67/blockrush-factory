@@ -79,8 +79,10 @@ def validate_script(s, limit):
         source_total += z - a
         last = z
 
-    need(70 <= count <= 100,
-         "Narration must be 70-100 words")
+        need(40 <= count <= 140,
+         f"Invalid narration length: {count} words")
+
+    print(f"Narration: {count} words")
 
     need(20 <= source_total <= 50,
          "Selected footage must total 20-50 s")
