@@ -145,8 +145,60 @@ def validate_final(s, limit):
         need(nonempty(r.get(k)), "Missing report " + k)
 
 
+
 def ask_json(client, media, prompt, validator):
     from google.genai import types, errors
+
+    match = re.search(
+        r"Usable range: 0 to ([0-9.]+) seconds",
+        prompt
+    )
+
+    if not match:
+        raise RuntimeError("Missing video duration")
+
+    limit = float(match.group(1))
+
+    scene_count = int((limit - 0.01) // 6)
+
+    scenes = {
+        f"S{i+1:02d}": (i*6, (i+1)*6)
+        for i in range(scene_count)
+    }
+
+    need(len(scenes) >= 4, "Not enough scenes")
+
+    catalog = "\n".join(
+        f"{key}: {a}-{b} seconds"
+        for key, (a, b) in scenes.items()
+    )
+
+    prompt += """
+
+IMPORTANT: These rules override all previous
+timestamp instructions.
+
+Do NOT generate start or end timestamps.
+
+Select 4-6 scenes from the catalog below.
+
+Each beat MUST contain:
+- scene_id
+- visual
+- line
+
+Use each selected scene only once.
+Choose scenes in chronological order.
+
+Each scene lasts 6 seconds.
+
+Aim for balanced narration across the scenes.
+Total narration must contain 70-100 words.
+
+Start with a short, strong hook.
+
+AVAILABLE SCENES:
+""" + catalog
 
     correction = ""
 
@@ -154,33 +206,90 @@ def ask_json(client, media, prompt, validator):
         try:
             response = client.models.generate_content(
                 model=MODEL,
-                contents=[media, prompt + correction],
+                contents=[
+                    media,
+                    prompt + correction
+                ],
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json"
                 )
             )
 
             value = json.loads(response.text or "")
+
+            need(
+                isinstance(value, dict),
+                "Invalid JSON"
+            )
+
+            script = value.get("script")
+
+            need(
+                isinstance(script, dict),
+                "Missing script"
+            )
+
+            beats = script.get("beats")
+
+            need(
+                isinstance(beats, list),
+                "Missing beats"
+            )
+
+            previous = -1
+
+            for beat in beats:
+                need(
+                    isinstance(beat, dict),
+                    "Invalid beat"
+                )
+
+                scene_id = str(
+                    beat.get("scene_id", "")
+                ).strip().upper()
+
+                need(
+                    scene_id in scenes,
+                    "Unknown scene: " + scene_id
+                )
+
+                start, end = scenes[scene_id]
+
+                need(
+                    start > previous,
+                    "Scenes must be unique and chronological"
+                )
+
+                beat["start"] = start
+                beat["end"] = end
+
+                previous = start
+
             validator(value)
+
+            print("GEMINI DIRECTOR SUCCESS")
+
             return value
 
         except (ValueError, errors.APIError) as e:
+            print(
+                f"Director attempt {attempt+1}: {e}"
+            )
+
             if attempt == 2 or (
                 isinstance(e, errors.APIError)
-                and e.code not in (429, 500, 502, 503, 504)
+                and e.code not in (
+                    429, 500, 502, 503, 504
+                )
             ):
                 raise
 
             correction = (
-                "\nPrevious answer failed validation: "
-                + str(e)[:200]
-                + ". Correct the JSON."
-                if isinstance(e, ValueError)
-                else ""
+                "\nCorrect this validation error: "
+                + str(e)[:250]
             )
 
-            time.sleep(8 * (attempt + 1))
-
+            time.sleep(8*(attempt+1))
 
 SCRIPT_SPEC = """
 The script object:
