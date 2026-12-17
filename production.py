@@ -2,10 +2,6 @@ import os, sys, json, time, math, random, re, subprocess, wave
 from pathlib import Path
 import numpy as np
 
-MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-FORMATS = ("challenge", "mystery", "fiction", "experiment", "comedy")
-SCORES = ("hook", "originality", "pacing", "payoff", "visual_match")
-
 
 def run(*args):
     subprocess.run(args, check=True)
@@ -16,6 +12,11 @@ def duration(path):
         "ffprobe", "-v", "error", "-show_entries", "format=duration",
         "-of", "default=noprint_wrappers=1:nokey=1", str(path)
     ]))
+
+
+MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+FORMATS = ("challenge", "mystery", "fiction", "experiment", "comedy")
+SCORES = ("hook", "originality", "pacing", "payoff", "visual_match")
 
 
 def need(ok, message):
@@ -39,7 +40,7 @@ def save_json(path, data):
 
 
 def validate_script(s, limit):
-    need(isinstance(s, dict), "Expected JSON object")
+    need(isinstance(s, dict), "Invalid script")
 
     for key in ("title", "description", "format", "concept"):
         need(nonempty(s.get(key)), "Missing " + key)
@@ -49,43 +50,64 @@ def validate_script(s, limit):
 
     beats = s.get("beats")
 
-    need(isinstance(beats, list) and 4 <= len(beats) <= 6,
-         "Need 4-6 beats")
+    need(
+        isinstance(beats, list) and 4 <= len(beats) <= 6,
+        "Need 4-6 beats"
+    )
 
-    last, source_total, count = 0, 0, 0
+    last = 0
+    source_total = 0
 
     for b in beats:
         need(isinstance(b, dict), "Invalid beat")
-        need(nonempty(b.get("line")) and nonempty(b.get("visual")),
-             "Missing beat data")
+
+        need(
+            nonempty(b.get("line")) and nonempty(b.get("visual")),
+            "Missing beat data"
+        )
 
         a, z = b.get("start"), b.get("end")
 
-        need(type(a) in (int, float) and type(z) in (int, float),
-             "Invalid timestamps")
+        need(
+            type(a) in (int, float) and type(z) in (int, float),
+            "Invalid timestamps"
+        )
 
-        need(math.isfinite(a) and math.isfinite(z)
-             and 0 <= a < z <= limit,
-             "Timestamp outside source")
+        need(
+            math.isfinite(a) and math.isfinite(z)
+            and 0 <= a < z <= limit,
+            "Timestamp outside source"
+        )
 
-        need(a >= last - .001 and 2 <= z - a <= 14,
-             "Beats must be chronological, 2-14 s")
+        need(
+            a >= last - .001 and 2 <= z - a <= 14,
+            "Invalid beat timing"
+        )
 
-        words = len(b["line"].split())
+        need(
+            4 <= len(b["line"].split()) <= 30,
+            "Invalid beat word count"
+        )
 
-        need(4 <= words <= 30, "Invalid beat length")
-
-        count += words
-        source_total += z - a
         last = z
+        source_total += z - a
 
-        need(40 <= count <= 140,
-         f"Invalid narration length: {count} words")
+    count = sum(len(b["line"].split()) for b in beats)
 
-    print(f"Narration: {count} words")
+    print(
+        f"Narration: {count} words across {len(beats)} beats",
+        flush=True
+    )
 
-    need(20 <= source_total <= 50,
-         "Selected footage must total 20-50 s")
+    need(
+        40 <= count <= 140,
+        f"Invalid TOTAL narration length: {count} words"
+    )
+
+    need(
+        20 <= source_total <= 50,
+        "Invalid total footage duration"
+    )
 
     if s["format"] == "fiction":
         need(
@@ -99,8 +121,10 @@ def validate_draft(s, limit):
 
     c = s.get("candidates")
 
-    need(isinstance(c, list) and len(c) == 5,
-         "Need five distinct concepts")
+    need(
+        isinstance(c, list) and len(c) == 5,
+        "Need five concepts"
+    )
 
     for x in c:
         need(
@@ -122,7 +146,6 @@ def validate_final(s, limit):
     validate_script(s.get("script"), limit)
 
     r = s.get("report")
-
     need(isinstance(r, dict), "Missing report")
 
     scores = r.get("scores")
@@ -137,15 +160,16 @@ def validate_final(s, limit):
         "Invalid scores"
     )
 
-    need(type(r.get("approved")) is bool,
-         "Missing approval")
+    need(
+        type(r.get("approved")) is bool,
+        "Missing approval"
+    )
 
     for k in ("strengths", "issues", "next_shoot"):
         need(strings(r.get(k)), "Missing report " + k)
 
     for k in ("game_suggestion", "verdict", "revision"):
         need(nonempty(r.get(k)), "Missing report " + k)
-
 
 
 def ask_json(client, media, prompt, validator):
@@ -156,15 +180,12 @@ def ask_json(client, media, prompt, validator):
         prompt
     )
 
-    if not match:
-        raise RuntimeError("Missing video duration")
+    need(match is not None, "Missing video duration")
 
-    limit = float(match.group(1))
-
-    scene_count = int((limit - 0.01) // 6)
+    scene_count = int((float(match.group(1)) - .01) // 6)
 
     scenes = {
-        f"S{i+1:02d}": (i*6, (i+1)*6)
+        f"S{i+1:02d}": (i * 6, (i + 1) * 6)
         for i in range(scene_count)
     }
 
@@ -177,41 +198,41 @@ def ask_json(client, media, prompt, validator):
 
     prompt += """
 
-IMPORTANT: These rules override all previous
-timestamp instructions.
+IMPORTANT:
 
-Do NOT generate start or end timestamps.
-
-Select 4-6 scenes from the catalog below.
-
-Each beat MUST contain:
-- scene_id
-- visual
-- line
-
-Use each selected scene only once.
-Choose scenes in chronological order.
-
-Each scene lasts 6 seconds.
-
-Aim for balanced narration across the scenes.
-Total narration must contain 70-100 words.
-
-Start with a short, strong hook.
+Override earlier timestamp instructions.
+Choose 4-6 unique chronological scene IDs from the catalog.
+Each beat must contain scene_id, visual and line.
+Do not output start or end timestamps.
+Aim for 70-100 words TOTAL across all beats,
+approximately 14-22 words per beat.
+Do not count the title, descriptions or visual notes as narration.
+Return the complete JSON object, not just revised lines.
 
 AVAILABLE SCENES:
 """ + catalog
 
+    models = list(dict.fromkeys([
+        MODEL,
+        "gemini-3.1-flash-lite"
+    ]))
+
+    model_index = 0
     correction = ""
 
-    for attempt in range(3):
+    for attempt in range(6):
+
+        model = models[model_index]
+
         try:
+            print(
+                f"Director attempt {attempt + 1}: {model}",
+                flush=True
+            )
+
             response = client.models.generate_content(
-                model=MODEL,
-                contents=[
-                    media,
-                    prompt + correction
-                ],
+                model=model,
+                contents=[media, prompt + correction],
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json"
                 )
@@ -219,10 +240,7 @@ AVAILABLE SCENES:
 
             value = json.loads(response.text or "")
 
-            need(
-                isinstance(value, dict),
-                "Invalid JSON"
-            )
+            need(isinstance(value, dict), "Invalid JSON")
 
             script = value.get("script")
 
@@ -241,6 +259,7 @@ AVAILABLE SCENES:
             previous = -1
 
             for beat in beats:
+
                 need(
                     isinstance(beat, dict),
                     "Invalid beat"
@@ -252,7 +271,7 @@ AVAILABLE SCENES:
 
                 need(
                     scene_id in scenes,
-                    "Unknown scene: " + scene_id
+                    "Unknown scene " + scene_id
                 )
 
                 start, end = scenes[scene_id]
@@ -269,67 +288,89 @@ AVAILABLE SCENES:
 
             validator(value)
 
-            print("GEMINI DIRECTOR SUCCESS")
+            script["model_used"] = model
+
+            print("GEMINI DIRECTOR SUCCESS", flush=True)
 
             return value
 
-        except (ValueError, errors.APIError) as e:
+        except errors.APIError as exc:
+
             print(
-                f"Director attempt {attempt+1}: {e}"
+                f"Gemini API status: {exc.code}",
+                flush=True
             )
 
-            if attempt == 2 or (
-                isinstance(e, errors.APIError)
-                and e.code not in (
-                    429, 500, 502, 503, 504
-                )
+            if (
+                exc.code not in (429, 500, 502, 503, 504)
+                or attempt == 5
             ):
                 raise
 
-            correction = (
-                "\nCorrect this validation error: "
-                + str(e)[:250]
+            model_index = (model_index + 1) % len(models)
+
+            time.sleep(
+                min(60, 10 * 2 ** attempt)
+                + random.uniform(0, 3)
             )
 
-            time.sleep(8*(attempt+1))
+        except ValueError as exc:
+
+            print(
+                f"Validation: {exc}",
+                flush=True
+            )
+
+            if attempt == 5:
+                raise
+
+            correction = (
+                "\nCorrect the entire JSON object. "
+                "Validation error: "
+                + str(exc)[:250]
+                + ". Keep all required fields. "
+                "Aim for 70-100 spoken words TOTAL, "
+                "distributed across 4-6 beats."
+            )
+
+            time.sleep(3)
+
 
 SCRIPT_SPEC = """
 The script object:
 {
-  "title": "English title",
-  "description": "English description",
-  "format": "challenge|mystery|fiction|experiment|comedy",
-  "concept": "one-sentence concept",
-  "hashtags": ["Roblox", "Shorts"],
-  "beats": [
-    {
-      "start": 0,
-      "end": 5,
-      "visual": "observable evidence",
-      "line": "English spoken line"
-    }
-  ]
+    "title": "English title",
+    "description": "English description",
+    "format": "challenge|mystery|fiction|experiment|comedy",
+    "concept": "one-sentence concept",
+    "hashtags": ["Roblox", "Shorts"],
+    "beats": [
+        {
+            "scene_id": "S01",
+            "visual": "observable evidence",
+            "line": "English spoken line"
+        }
+    ]
 }
 
 Choose ONE mini-story grounded in the footage.
 
-4-6 chronological non-overlapping beats.
-Each source interval must last 2-14 seconds.
-Total selected footage must last 20-50 seconds.
+Choose 4-6 distinct chronological scene IDs from the catalog.
+Each scene is six seconds long.
 
-Timestamps are numeric seconds RELATIVE TO THE PROVIDED CLIP.
-Keep all timestamps within its duration.
+Aim for 70-100 spoken English words TOTAL,
+approximately 14-22 per beat.
+Match the narration to the selected visuals.
+Do not invent timestamps.
 
-70-100 spoken English words total.
-4-30 words per beat.
-Match each line length to its interval, approximately 3 words per second.
+First line is a concrete curiosity hook,
+ideally 5-10 words.
 
-First line is a concrete curiosity hook, ideally 5-10 words.
+Immediate stakes, meaningful progression,
+specific detail and satisfying payoff.
 
-Immediate stakes, meaningful progression, specific detail,
-and a satisfying payoff.
-
-Write natural conversational English, not generic AI prose.
+Write natural conversational English,
+not generic AI prose.
 
 Avoid stock phrases like:
 "I found a secret portal",
@@ -338,23 +379,29 @@ Avoid stock phrases like:
 "everything changed".
 
 Avoid engagement bait, hashtags in narration,
-stage directions, fabricated records or unsupported claims.
+stage directions, fabricated records
+or unsupported claims.
 
-A real challenge, experiment, mystery or joke must describe
-visible actions or clearly qualify uncertainty.
+A real challenge, experiment, mystery or joke
+must describe visible actions or clearly qualify uncertainty.
 
-Fiction may invent a story ONLY if clearly identified as a
-Roblox fictional story in the description and within the
-first spoken beat. Keep the image thematically relevant.
+Fiction may invent a story ONLY if clearly identified
+as a Roblox fictional story in the description
+and within the first spoken beat.
 
-Do not invent visible events, audible events (this clip is silent),
-game identities, other players' motives or outcomes.
+Keep the image thematically relevant.
 
-If footage cannot support a dramatic ending, make an honest
-small payoff rather than inventing one.
+Do not invent visible events, audible events
+(this clip is silent), game identities,
+other players' motives or outcomes.
 
-Prefer distinct visually interesting beats and leave out
-menus, pauses, failures without payoff and unreadable text.
+If footage cannot support a dramatic ending,
+make an honest small payoff rather than inventing one.
+
+Prefer distinct visually interesting beats.
+
+Leave out menus, pauses, failures without payoff,
+and unreadable text.
 
 Return valid JSON only.
 """
@@ -381,8 +428,10 @@ def direct(clip):
         "-t", str(span),
         "-an",
         "-vf",
-        "scale=360:640:force_original_aspect_ratio=increase:"
-        "force_divisible_by=2,crop=360:640,setsar=1,fps=5",
+        "scale=360:640:"
+        "force_original_aspect_ratio=increase:"
+        "force_divisible_by=2,"
+        "crop=360:640,setsar=1,fps=5",
         "-c:v", "libx264",
         "-preset", "veryfast",
         "-crf", "27",
@@ -393,30 +442,44 @@ def direct(clip):
 
     limit = min(span, duration(proxy)) - .2
 
-    need(limit >= 26,
-         "Gameplay needs at least 27 seconds")
+    need(
+        limit >= 26,
+        "Gameplay needs at least 27 seconds"
+    )
 
     client = genai.Client(
         api_key=os.environ["GEMINI_API_KEY"]
     )
 
-    media = client.files.upload(file=str(proxy))
+    media = client.files.upload(
+        file=str(proxy)
+    )
 
     try:
         deadline = time.monotonic() + 240
 
-        while getattr(media.state, "name", str(media.state)) != "ACTIVE":
+        while getattr(
+            media.state,
+            "name",
+            str(media.state)
+        ) != "ACTIVE":
 
-            if (
-                getattr(media.state, "name", str(media.state)) == "FAILED"
-                or time.monotonic() > deadline
-            ):
+            state = getattr(
+                media.state,
+                "name",
+                str(media.state)
+            )
+
+            if state == "FAILED" or time.monotonic() > deadline:
                 raise RuntimeError(
                     "Gemini could not process gameplay"
                 )
 
             time.sleep(5)
-            media = client.files.get(name=media.name)
+
+            media = client.files.get(
+                name=media.name
+            )
 
         context = (
             "The attached video is a silent vertical preview "
@@ -432,11 +495,13 @@ def direct(clip):
             client,
             media,
             context + f"""
+
 Act as BlockRush's creative director.
 
 Independently propose five genuinely different concepts.
 
-Rate each 1-10 for originality, hook, payoff and visible evidence.
+Rate each 1-10 for originality, hook,
+payoff and visible evidence.
 
 Then pick the strongest feasible concept.
 
@@ -449,15 +514,15 @@ Avoid forcing fiction.
 
 Output:
 {{
-  "candidates": [
-    {{
-      "format": "challenge",
-      "idea": "specific idea",
-      "evidence": "visible clue",
-      "score": 8
-    }}
-  ],
-  "script": SCRIPT_OBJECT
+    "candidates": [
+        {{
+            "format": "challenge",
+            "idea": "specific idea",
+            "evidence": "visible clue",
+            "score": 8
+        }}
+    ],
+    "script": SCRIPT_OBJECT
 }}
 
 Five candidates may use any of the five allowed formats.
@@ -472,67 +537,66 @@ Do not make five artificial variations of the same story.
             client,
             media,
             context + """
+
 You are a skeptical senior Shorts editor.
 
-Review the proposed concepts and draft against the clip again.
+Review the proposed concepts and draft
+against the clip again.
 
 Be strict:
-- No invented actions.
-- No weak hooks.
-- No empty suspense.
-- No false payoff.
-- No visual mismatch.
+No invented actions, weak hooks,
+empty suspense, false payoff or visual mismatch.
 
-Rewrite the draft as needed, or switch concepts.
+Rewrite the draft as needed,
+or switch concepts.
 
-Score the REVISED script, not the initial one, on:
+Score the REVISED script
+(not the initial one)
+on hook, originality, pacing,
+payoff and visual_match from 1 to 10.
 
-- Hook
-- Originality
-- Pacing
-- Payoff
-- Visual match
+Only approve if all five are >=7
+and footage supports the script.
 
-Use scores from 1 to 10.
+Scores are creative estimates,
+not measured retention.
 
-Only approve if all five are at least 7
-and the footage supports the script.
-
-Scores are creative estimates, not measured retention.
-
-Also write concrete feedback in Czech for the human PS5 cameraman:
+Also write concrete feedback in Czech
+for the human PS5 cameraman:
 
 - Strengths.
 - Problems.
 - Suitable Roblox game or game type.
 - At least three timestamped recording instructions
-  for a new clip shorter than or equal to 2:45.
+  for a new <=2:45 clip.
 
 Do not request private data.
 
 Output:
+
 {
-  "script": SCRIPT_OBJECT,
-  "report": {
-    "scores": {
-      "hook": 8,
-      "originality": 8,
-      "pacing": 8,
-      "payoff": 8,
-      "visual_match": 8
-    },
-    "approved": true,
-    "strengths": ["..."],
-    "issues": ["..."],
-    "next_shoot": ["00:00-00:25 ..."],
-    "game_suggestion": "...",
-    "verdict": "...",
-    "revision": "..."
-  }
+    "script": SCRIPT_OBJECT,
+    "report": {
+        "scores": {
+            "hook": 8,
+            "originality": 8,
+            "pacing": 8,
+            "payoff": 8,
+            "visual_match": 8
+        },
+        "approved": true,
+        "strengths": ["..."],
+        "issues": ["..."],
+        "next_shoot": ["00:00-00:25 ..."],
+        "game_suggestion": "...",
+        "verdict": "...",
+        "revision": "..."
+    }
 }
 
-If no real issue remains, acknowledge limitations
-of the footage and analysis rather than inventing an issue.
+If no real issue remains,
+acknowledge limitations of the footage and analysis
+rather than inventing an issue.
 
 """ + SCRIPT_SPEC
             + "\nDRAFT DATA:\n"
@@ -544,7 +608,9 @@ of the footage and analysis rather than inventing an issue.
         try:
             client.files.delete(name=media.name)
         except Exception:
-            print("Warning: temporary Gemini file could not be deleted")
+            print(
+                "Warning: temporary Gemini file could not be deleted"
+            )
 
     script = final["script"]
 
@@ -560,7 +626,8 @@ of the footage and analysis rather than inventing an issue.
         "filename": clip.name,
         "offset": round(offset, 3),
         "duration": round(limit, 3),
-        "model": MODEL
+        "model": script["model_used"],
+        "draft_model": draft["script"]["model_used"]
     }
 
     Path("narration.txt").write_text(
@@ -574,6 +641,7 @@ of the footage and analysis rather than inventing an issue.
 
 
 def director_report(s, warnings):
+
     r = s["report"]
     scores = r["scores"]
 
@@ -608,11 +676,17 @@ def director_report(s, warnings):
         for label, k in zip(labels, SCORES)
     ]
 
-    lines += ["", "## Co funguje"] + [
+    lines += [
+        "",
+        "## Co funguje"
+    ] + [
         "- " + v for v in r["strengths"]
     ]
 
-    lines += ["", "## Co zlepšit"] + [
+    lines += [
+        "",
+        "## Co zlepšit"
+    ] + [
         "- " + v for v in r["issues"]
     ]
 
@@ -650,10 +724,12 @@ def director_report(s, warnings):
     save_json("story.json", s)
 
     Path("director-report.md").write_text(
-        report, encoding="utf-8"
+        report,
+        encoding="utf-8"
     )
 
     if os.getenv("GITHUB_STEP_SUMMARY"):
+
         with open(
             os.environ["GITHUB_STEP_SUMMARY"],
             "a",
@@ -665,9 +741,11 @@ def director_report(s, warnings):
 
 
 def cues():
+
     hits = [(0.0, True)]
 
     for line in Path("captions.ass").read_text().splitlines():
+
         if not line.startswith("Dialogue: 1,"):
             continue
 
@@ -687,11 +765,14 @@ def cues():
 
 
 def audio_mix():
+
     sr = 44100
+
     rng = np.random.default_rng(42)
 
     raw = subprocess.check_output([
-        "ffmpeg", "-v", "error",
+        "ffmpeg",
+        "-v", "error",
         "-i", "voice.mp3",
         "-f", "f32le",
         "-ac", "1",
@@ -700,7 +781,8 @@ def audio_mix():
     ])
 
     voice = np.frombuffer(
-        raw, dtype=np.float32
+        raw,
+        dtype=np.float32
     ).copy()
 
     if not len(voice):
@@ -713,7 +795,8 @@ def audio_mix():
     )
 
     voice = np.pad(
-        voice, (0, int(sr * .18))
+        voice,
+        (0, int(sr * .18))
     )
 
     n = len(voice)
@@ -725,53 +808,62 @@ def audio_mix():
         return np.arange(int(sr * seconds)) / sr
 
     def put(track, at, sound, vol, pan=0):
+
         i = max(0, round(at * sr))
         k = min(len(sound), n - i)
 
         if k > 0:
+
             track[i:i+k, 0] += (
-                sound[:k] * vol * math.sqrt((1-pan)/2)
+                sound[:k]
+                * vol
+                * math.sqrt((1 - pan) / 2)
             )
 
             track[i:i+k, 1] += (
-                sound[:k] * vol * math.sqrt((1+pan)/2)
+                sound[:k]
+                * vol
+                * math.sqrt((1 + pan) / 2)
             )
 
     def pluck(f, seconds):
+
         t = axis(seconds)
 
         return (
-            np.sin(2*np.pi*f*t)
-            + .23*np.sin(4*np.pi*f*t)
+            np.sin(2 * np.pi * f * t)
+            + .23 * np.sin(4 * np.pi * f * t)
         ) * (
-            1-np.exp(-t*190)
-        ) * np.exp(-t*10)
+            1 - np.exp(-t * 190)
+        ) * np.exp(-t * 10)
 
     def midi(note):
-        return 440 * 2 ** ((note-69)/12)
+        return 440 * 2 ** ((note - 69) / 12)
 
     beat = 60 / 128
 
     chords = [
-        (45,57,60,64),
-        (41,57,60,65),
-        (48,60,64,67),
-        (43,55,59,62)
+        (45, 57, 60, 64),
+        (41, 57, 60, 65),
+        (48, 60, 64, 67),
+        (43, 55, 59, 62)
     ]
 
-    for i in range(math.ceil(n/sr/beat)):
+    for i in range(math.ceil(n / sr / beat)):
+
         at = i * beat
 
-        c = chords[(i//4) % 4]
+        c = chords[(i // 4) % 4]
 
         t = axis(.20)
 
-        kick = (
-            np.sin(
-                2*np.pi*(46*t+70*(1-np.exp(-t*34))/34)
+        kick = np.sin(
+            2 * np.pi * (
+                46 * t
+                + 70 * (1 - np.exp(-t * 34)) / 34
             )
-            * np.exp(-t*23)
-            * (1-np.exp(-t*350))
+        ) * np.exp(-t * 23) * (
+            1 - np.exp(-t * 350)
         )
 
         put(music, at, kick, .48)
@@ -785,152 +877,169 @@ def audio_mix():
 
         put(
             music,
-            at+beat/2,
-            pluck(midi(c[1+i%3]+12), .21),
+            at + beat / 2,
+            pluck(midi(c[1 + i % 3] + 12), .21),
             .18,
-            (-1)**i*.40
+            (-1) ** i * .40
         )
 
-        for off in (0, beat/2):
+        for off in (0, beat / 2):
+
             t = axis(.045)
 
             noise = rng.normal(0, 1, len(t))
 
             hat = (
                 np.diff(noise, prepend=0)
-                * np.exp(-t*95)
-                * (1-np.exp(-t*450))
+                * np.exp(-t * 95)
+                * (1 - np.exp(-t * 450))
             )
 
-            put(music, at+off, hat, .045, .28)
+            put(
+                music,
+                at + off,
+                hat,
+                .045,
+                .28
+            )
 
         if i % 4 in (1, 3):
+
             t = axis(.12)
 
             clap = (
-                rng.normal(0,1,len(t))
-                * np.exp(-t*35)
-                * (1-np.exp(-t*300))
+                rng.normal(0, 1, len(t))
+                * np.exp(-t * 35)
+                * (1 - np.exp(-t * 300))
             )
 
             put(music, at, clap, .11, -.15)
 
     for at, positive in cues():
+
         t = axis(.26)
 
-        a, b = (
-            (420,960) if positive else (300,95)
-        )
+        a, b = (420, 960) if positive else (300, 95)
 
-        phase = 2*np.pi*(a*t+(b-a)*t*t/.52)
+        phase = 2 * np.pi * (
+            a * t + (b - a) * t * t / .52
+        )
 
         put(
             fx,
             at,
             np.sin(phase)
-            * (1-np.exp(-t*100))
-            * np.exp(-t*16),
+            * (1 - np.exp(-t * 100))
+            * np.exp(-t * 16),
             .19
         )
 
         if positive:
+
             put(
                 fx,
-                at+.06,
-                pluck(1046.5,.22),
+                at + .06,
+                pluck(1046.5, .22),
                 .08,
                 .25
             )
 
     music *= .15 / max(
-        float(np.max(abs(music))), 1e-6
+        float(np.max(abs(music))),
+        1e-6
     )
 
-    block = int(sr*.025)
+    block = int(sr * .025)
 
     power = np.array([
-        np.sqrt(np.mean(voice[i:i+block]**2))
-        for i in range(0,n,block)
+        np.sqrt(
+            np.mean(voice[i:i+block] ** 2)
+        )
+        for i in range(0, n, block)
     ])
 
-    duck = 1-.42*np.clip(power/.13,0,1)
+    duck = 1 - .42 * np.clip(
+        power / .13,
+        0,
+        1
+    )
 
     if len(duck) >= 5:
+
         duck = np.convolve(
-            np.pad(duck,(2,2),mode="edge"),
-            np.ones(5)/5,
+            np.pad(duck, (2, 2), mode="edge"),
+            np.ones(5) / 5,
             mode="valid"
         )
 
     music *= np.interp(
         np.arange(n),
-        np.arange(len(duck))*block,
+        np.arange(len(duck)) * block,
         duck
-    )[:,None]
+    )[:, None]
 
-    f = min(int(sr*.18),n)
+    f = min(int(sr * .18), n)
 
-    music[:f] *= np.linspace(0,1,f)[:,None]
+    music[:f] *= np.linspace(
+        0,
+        1,
+        f
+    )[:, None]
 
-    f = min(int(sr*.35),n)
+    f = min(int(sr * .35), n)
 
-    music[-f:] *= np.linspace(1,0,f)[:,None]
+    music[-f:] *= np.linspace(
+        1,
+        0,
+        f
+    )[:, None]
 
-    mix = voice[:,None]+music+fx
+    mix = voice[:, None] + music + fx
 
     mix *= min(
         1,
-        .94/max(float(np.max(abs(mix))),1e-6)
+        .94 / max(float(np.max(abs(mix))), 1e-6)
     )
 
-    with wave.open("mixed.wav","wb") as w:
+    with wave.open("mixed.wav", "wb") as w:
+
         w.setnchannels(2)
         w.setsampwidth(2)
         w.setframerate(sr)
+
         w.writeframes(
-            (mix*32767).astype("<i2").tobytes()
+            (mix * 32767).astype("<i2").tobytes()
         )
-
-
-def valid_clip(p):
-    try:
-        return duration(p) >= 27 and bool(
-            subprocess.check_output([
-                "ffprobe", "-v", "error",
-                "-select_streams", "v:0",
-                "-show_entries", "stream=codec_type",
-                "-of", "csv=p=0",
-                str(p)
-            ]).strip()
-        )
-
-    except (ValueError, subprocess.CalledProcessError):
-        return False
 
 
 def gameplay():
+
     folder = Path("gameplay")
+
     folder.mkdir(exist_ok=True)
 
     clips = [
         p for p in folder.iterdir()
-        if p.is_file() and p.suffix.lower() == ".mp4"
+        if p.is_file()
+        and p.suffix.lower() == ".mp4"
     ]
 
     if Path("gameplay.mp4").is_file():
         clips.append(Path("gameplay.mp4"))
 
     if not clips and os.getenv("GH_TOKEN"):
+
         p = subprocess.run(
             [
-                "gh", "release", "view",
-                "gameplay", "--json", "assets"
+                "gh", "release", "view", "gameplay",
+                "--json", "assets"
             ],
             capture_output=True,
             text=True
         )
 
         if p.returncode == 0:
+
             names = [
                 a["name"]
                 for a in json.loads(p.stdout)["assets"]
@@ -940,6 +1049,7 @@ def gameplay():
             random.shuffle(names)
 
             for name in names[:3]:
+
                 run(
                     "gh", "release", "download",
                     "gameplay",
@@ -956,19 +1066,51 @@ def gameplay():
                 if any(valid_clip(p) for p in clips):
                     break
 
-    return [p for p in clips if valid_clip(p)]
+    return [
+        p for p in clips
+        if valid_clip(p)
+    ]
+
+
+def valid_clip(p):
+
+    try:
+
+        return duration(p) >= 27 and bool(
+            subprocess.check_output([
+                "ffprobe",
+                "-v", "error",
+                "-select_streams", "v:0",
+                "-show_entries", "stream=codec_type",
+                "-of", "csv=p=0",
+                str(p)
+            ]).strip()
+        )
+
+    except (
+        ValueError,
+        subprocess.CalledProcessError
+    ):
+        return False
 
 
 def timecode(value):
+
     h, m, s = map(float, value.split(":"))
-    return h*3600+m*60+s
+
+    return h * 3600 + m * 60 + s
 
 
 def speech_boundaries(beats, total):
+
     from bisect import bisect_left
 
     def clean(x):
-        return re.sub(r"[^a-z0-9]", "", x.lower())
+        return re.sub(
+            r"[^a-z0-9]",
+            "",
+            x.lower()
+        )
 
     rows = []
 
@@ -978,7 +1120,7 @@ def speech_boundaries(beats, total):
 
         if line.startswith("Dialogue: 1,"):
 
-            p = line.split(",",9)
+            p = line.split(",", 9)
 
             w = clean(
                 re.sub(r"\{[^}]*\}", "", p[9])
@@ -986,29 +1128,34 @@ def speech_boundaries(beats, total):
 
             if w:
                 rows.append(
-                    (timecode(p[1]),w)
+                    (timecode(p[1]), w)
                 )
 
     rows.sort()
 
     expected = [
-        clean(b["line"]) for b in beats
+        clean(b["line"])
+        for b in beats
     ]
 
-    actual = "".join(w for _,w in rows)
+    actual = "".join(
+        w for _, w in rows
+    )
 
     warnings = []
 
     if not actual or not "".join(expected):
+
         raise RuntimeError(
             "No usable caption timing"
         )
 
     positions = [0]
 
-    for _,w in rows:
+    for _, w in rows:
+
         positions.append(
-            positions[-1]+len(w)
+            positions[-1] + len(w)
         )
 
     starts = [0.0]
@@ -1018,19 +1165,20 @@ def speech_boundaries(beats, total):
     elapsed = 0
 
     for part in expected[:-1]:
+
         elapsed += len(part)
 
         if match and elapsed in positions:
-            j = bisect_left(positions,elapsed)
 
-            t = rows[min(j,len(rows)-1)][0]
+            j = bisect_left(positions, elapsed)
+
+            t = rows[min(j, len(rows) - 1)][0]
 
         else:
-            t = total*elapsed/sum(map(len,expected))
 
-            warning = (
-                "Některé střihy jsou odhadnuté z délky textu."
-            )
+            t = total * elapsed / sum(map(len, expected))
+
+            warning = "Některé střihy jsou odhadnuté z délky textu."
 
             if warning not in warnings:
                 warnings.append(warning)
@@ -1041,16 +1189,17 @@ def speech_boundaries(beats, total):
 
     need(
         all(
-            b-a>=.5
-            for a,b in zip(starts,starts[1:])
+            b - a >= .5
+            for a, b in zip(starts, starts[1:])
         ),
         "Invalid speech beat timings"
     )
 
-    return starts,warnings
+    return starts, warnings
 
 
 def render(clip, script, offset):
+
     total = duration("mixed.wav")
 
     need(
@@ -1059,24 +1208,26 @@ def render(clip, script, offset):
     )
 
     starts, warnings = speech_boundaries(
-        script["beats"], total
+        script["beats"],
+        total
     )
 
     ends = [
-        round(x*30) for x in starts
+        round(x * 30)
+        for x in starts
     ]
 
     parts = []
 
-    for i,b in enumerate(script["beats"]):
+    for i, b in enumerate(script["beats"]):
 
-        count = ends[i+1]-ends[i]
+        count = ends[i + 1] - ends[i]
 
-        length = count/30
+        length = count / 30
 
-        source_len = b["end"]-b["start"]
+        source_len = b["end"] - b["start"]
 
-        speed = source_len/length
+        speed = source_len / length
 
         if not .65 <= speed <= 1.55:
 
@@ -1097,8 +1248,10 @@ def render(clip, script, offset):
         )
 
         run(
-            "ffmpeg", "-v", "error", "-y",
-            "-ss", str(offset+b["start"]),
+            "ffmpeg",
+            "-v", "error",
+            "-y",
+            "-ss", str(offset + b["start"]),
             "-t", str(source_len),
             "-i", str(clip),
             "-an",
@@ -1112,15 +1265,17 @@ def render(clip, script, offset):
             filename
         )
 
-        if abs(duration(filename)-length)>.1:
+        if abs(duration(filename) - length) > .1:
+
             raise RuntimeError(
                 "Segment duration mismatch"
             )
 
         parts.append(filename)
 
-        b["output_start"] = round(starts[i],3)
-        b["output_end"] = round(starts[i+1],3)
+        b["output_start"] = round(starts[i], 3)
+
+        b["output_end"] = round(starts[i + 1], 3)
 
     Path("segments.txt").write_text(
         "".join(
@@ -1130,7 +1285,9 @@ def render(clip, script, offset):
     )
 
     run(
-        "ffmpeg", "-v", "error", "-y",
+        "ffmpeg",
+        "-v", "error",
+        "-y",
         "-f", "concat",
         "-safe", "0",
         "-i", "segments.txt",
@@ -1140,11 +1297,13 @@ def render(clip, script, offset):
 
     pulses = "+".join(
         f"0.055*exp(-pow((on/30-{t:.3f})/0.18,2))"
-        for t,_ in cues()[:20]
+        for t, _ in cues()[:20]
     )
 
     z = (
-        f"min(1.13,1.015+0.035*pow(sin(on/30*1.1),2)+{pulses})"
+        "min(1.13,"
+        "1.015+0.035*pow(sin(on/30*1.1),2)"
+        f"+{pulses})"
     )
 
     vf = (
@@ -1156,7 +1315,9 @@ def render(clip, script, offset):
     )
 
     run(
-        "ffmpeg", "-v", "error", "-y",
+        "ffmpeg",
+        "-v", "error",
+        "-y",
         "-i", "background.mp4",
         "-i", "mixed.wav",
         "-vf", vf,
@@ -1173,34 +1334,44 @@ def render(clip, script, offset):
     )
 
     need(
-        abs(duration("final-video.mp4")-total)<.25,
+        abs(duration("final-video.mp4") - total) < .25,
         "Final video duration mismatch"
     )
 
     Path("has-gameplay.txt").write_text("yes")
 
-    director_report(script,warnings)
+    director_report(
+        script,
+        warnings
+    )
 
     print("RENDER SUCCESS")
 
 
 def upload():
+
     from google.oauth2.credentials import Credentials
     from googleapiclient.discovery import build
     from googleapiclient.http import MediaFileUpload
 
     mode = os.environ.get(
-        "UPLOAD_MODE","preview"
+        "UPLOAD_MODE",
+        "preview"
     )
 
     audience = os.environ.get(
-        "AUDIENCE","review"
+        "AUDIENCE",
+        "review"
     )
 
-    if mode not in ("private","public"):
-        raise ValueError("Invalid upload mode")
+    if mode not in ("private", "public"):
 
-    if audience not in ("yes","no"):
+        raise ValueError(
+            "Invalid upload mode"
+        )
+
+    if audience not in ("yes", "no"):
+
         raise ValueError(
             "Choose the correct made-for-kids setting before upload"
         )
@@ -1209,23 +1380,27 @@ def upload():
         mode == "public"
         and Path("has-gameplay.txt").read_text() != "yes"
     ):
+
         raise RuntimeError(
             "Public upload blocked: no gameplay"
         )
 
     s = json.loads(
-        Path("story.json").read_text(encoding="utf-8")
+        Path("story.json").read_text(
+            encoding="utf-8"
+        )
     )
 
     if mode == "public" and not s.get("publish_check"):
+
         raise RuntimeError(
             "Public upload blocked by director review"
         )
 
     hashtags = [
-        "#"+x.lstrip("#")
+        "#" + x.lstrip("#")
         for x in s["hashtags"]
-        if re.fullmatch(r"#?\w+",x)
+        if re.fullmatch(r"#?\w+", x)
     ]
 
     credentials = Credentials(
@@ -1245,23 +1420,21 @@ def upload():
         credentials=credentials
     )
 
-    description = (
-        s["description"]
-        + (
-            "\n\nOriginal fictional story."
-            if s["format"] == "fiction"
-            else ""
-        )
-        + "\n\n"
-        + " ".join(hashtags)
-    )
-
     request = youtube.videos().insert(
         part="snippet,status",
         body={
             "snippet": {
                 "title": s["title"][:100],
-                "description": description[:4500],
+                "description": (
+                    s["description"]
+                    + (
+                        "\n\nOriginal fictional story."
+                        if s["format"] == "fiction"
+                        else ""
+                    )
+                    + "\n\n"
+                    + " ".join(hashtags)
+                )[:4500],
                 "categoryId": "20"
             },
             "status": {
@@ -1279,22 +1452,24 @@ def upload():
     response = None
 
     while response is None:
-        _,response = request.next_chunk(
+
+        _, response = request.next_chunk(
             num_retries=3
         )
 
     print(
         "UPLOAD SUCCESS:",
         response["id"],
-        response.get("status",{}).get(
-            "privacyStatus","unknown"
-        )
+        response.get(
+            "status",
+            {}
+        ).get("privacyStatus", "unknown")
     )
 
 
 if __name__ == "__main__":
 
-    if len(sys.argv)>1 and sys.argv[1]=="upload":
+    if len(sys.argv) > 1 and sys.argv[1] == "upload":
 
         upload()
 
@@ -1303,8 +1478,10 @@ if __name__ == "__main__":
         clips = gameplay()
 
         if not clips:
+
             raise RuntimeError(
-                "No valid MP4 in release gameplay (minimum 27 seconds)"
+                "No valid MP4 in release gameplay "
+                "(minimum 27 seconds)"
             )
 
         clip = random.choice(clips)
